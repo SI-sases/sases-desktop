@@ -41,6 +41,10 @@ def ensure_default_config():
     else:
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+    explicit = str(cfg.get("python_path") or "").strip()
+    if explicit and explicit != "python" and os.path.isabs(explicit):
+        return cfg
+
     embed_py = os.path.join(base, "python-embed", "python.exe")
     venv_py = os.path.join(base, "venv312", "Scripts", "python.exe")
 
