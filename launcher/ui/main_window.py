@@ -767,7 +767,11 @@ class MainWindow(QMainWindow):
                     if len(parts) >= 5:
                         pid = parts[-1]
                         self._log(f"[启动器] 发现残留进程 PID={pid} 占用端口 {port}，正在清理...")
-                        subprocess.run(f"taskkill /F /T /PID {pid}", shell=True, capture_output=True)
+                        if str(os.environ.get("SASES_ALLOW_KILL_PORT", "")).lower() in ("1", "true", "yes"):
+                            subprocess.run(f"taskkill /F /T /PID {pid}", shell=True, capture_output=True)
+                        else:
+                            self._log(f"[启动器] 端口 {port} 被 PID={pid} 占用；未自动终止。"
+                                      "设置 SASES_ALLOW_KILL_PORT=1 才允许清理。")
             time.sleep(1)
         except Exception as e:
             self._log(f"[启动器] 清理端口异常: {e}")
