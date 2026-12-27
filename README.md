@@ -1,4 +1,4 @@
-# sases-desktop
+﻿# sases-desktop
 
 SASES desktop launcher.
 
@@ -13,6 +13,14 @@ separate SASES and PyQt6 commercial licenses.
 pip install -r requirements.txt
 python -m launcher.launcher
 ```
+
+## Runtime dependency
+
+This repository contains the launcher only. It expects a separate SASES Core
+checkout/deployment containing the backend entry point (`scripts/run_forever.py`)
+and the configured SASES service. Core code is not bundled here; install or
+check out `SI-sases/sases-core` separately and point the launcher at that core
+working directory.
 
 ## Notes
 

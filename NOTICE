@@ -1,0 +1,12 @@
+﻿SASES Desktop
+Copyright (C) 2026 SASES Project
+
+This repository is licensed under the GNU General Public License, version 3
+(GPLv3). See LICENSE for the full terms.
+
+The launcher uses PyQt6 (GPLv3/commercial dual license). Closed-source
+commercial desktop distribution requires separate SASES and PyQt6 commercial
+licenses.
+
+SASES Core is maintained separately in SI-sases/sases-core under
+AGPL-3.0-only. This repository does not include the SASES core/server/PWA.
