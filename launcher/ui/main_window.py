@@ -239,7 +239,7 @@ class MainWindow(QMainWindow):
         self.cfg_model_input.setPlaceholderText("模型名称 (如 deepseek-chat)")
         self.cfg_model_input.setStyleSheet("background-color: #2b2b2b; color: white; padding: 10px; border-radius: 4px;")
         self.cfg_server_input = QLineEdit()
-        self.cfg_server_input.setPlaceholderText("服务器地址 (如 http://47.96.87.147:8001)")
+        self.cfg_server_input.setPlaceholderText("服务器地址 (如 http://203.0.113.70:8001)")
         self.cfg_server_input.setStyleSheet("background-color: #2b2b2b; color: white; padding: 10px; border-radius: 4px;")
         self.cfg_server_input.setFixedHeight(40)
         self.cfg_node_input = QLineEdit()
@@ -925,7 +925,7 @@ class MainWindow(QMainWindow):
         python = next((path for path in candidates if os.path.isfile(path)), "python")
         try:
             env = os.environ.copy()
-            env.setdefault("SASES_LINK_BASE", "http://10.10.0.1:8001")
+            env.setdefault("SASES_LINK_BASE", "http://10.200.0.1:8001")
             subprocess.Popen(
                 [python, script],
                 cwd=self.work_dir,
