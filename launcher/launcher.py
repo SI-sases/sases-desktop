@@ -114,15 +114,9 @@ def main():
             print('[launcher] 启动器已在运行中')
         sys.exit(1)
 
-    try:
-        out = subprocess.check_output('wmic process where "commandline like \'%run_forever.py%\'" get processid', shell=True).decode('gbk', errors='ignore')
-        pids = [line.strip() for line in out.split('\n') if line.strip().isdigit()]
-        if pids:
-            for pid in pids:
-                subprocess.run(f"taskkill /F /PID {pid}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            print("[launcher] 已清理残留的后端进程")
-    except Exception:
-        pass
+    # Do not terminate every run_forever.py process on the machine.  A user
+    # may have unrelated SASES core instances or another isolated profile.
+    # Core lifecycle is managed by the QProcess started for this launcher.
 
     root_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env_path = os.path.join(root_dir, '.env')
