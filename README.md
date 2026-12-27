@@ -2,8 +2,10 @@
 
 SASES desktop launcher.
 
-License: GPLv3 because this repository uses PyQt6 (GPLv3/commercial dual
-license). The public core is Apache-2.0 and does not include this launcher.
+This repository is licensed GPLv3 because it uses PyQt6 (GPLv3/commercial dual
+license). The public core is `sases-core`, licensed AGPL-3.0-only, and does not
+include this launcher. Closed-source commercial desktop distribution requires
+separate SASES and PyQt6 commercial licenses.
 
 ## Install
 
@@ -15,5 +17,7 @@ python -m launcher.launcher
 ## Notes
 
 - Do not commit signing keys, update keys, `.env`, or user data.
-- PyQt6 is GPLv3/commercial; this repository is GPLv3.
-- The core/server/PWA remains in `sases-community`.
+- Credits code is public, but production ledger data, balances, signing keys,
+  HZ topology, backups, and admin credentials are never public.
+- Credit v2 remains disabled until real peers/quorum, key management, and
+  security audit are complete.
