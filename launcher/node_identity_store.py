@@ -112,6 +112,7 @@ def refresh_manifest(root: str | None = None, base_url: str = "http://127.0.0.1:
         base_url.rstrip("/") + "/node/manifest/refresh",
         json={"node_id": node_id, "timestamp": timestamp, "nonce": nonce, "signature": signature},
         timeout=15,
+        trust_env=False,
     )
     response.raise_for_status()
     data = response.json()

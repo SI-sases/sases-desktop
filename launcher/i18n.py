@@ -24,7 +24,7 @@ EN = {
     "服务器地址": "Server URL",
     "节点名称": "Node Name",
     "账号": "Account",
-    "服务器地址（如 http://203.0.113.70:8001）": "Server URL (e.g. http://203.0.113.70:8001)",
+    "服务器地址（如 ）": "Server URL (e.g. )",
     "节点名称（留空则使用本机名）": "Node name (blank = hostname)",
     "账号（首次使用会自动注册）": "Account (auto-register on first use)",
     "密码": "Password",

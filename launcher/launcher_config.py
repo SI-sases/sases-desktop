@@ -6,11 +6,15 @@ DEFAULT_CONFIG = {
     "port": 8001,
     "python_path": "python",
     "script_path": "scripts/run_forever.py",
-    "work_dir": "."
+    "work_dir": ".",
+    "node_editor_cdk_enabled": False
 }
 
 def _config_path():
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(sys.executable)
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, "launcher_config.json")
 
 def load_config():
@@ -19,7 +23,7 @@ def load_config():
         with open(path, "w", encoding="utf-8") as f:
             json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
         return dict(DEFAULT_CONFIG)
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(data)
@@ -40,10 +44,6 @@ def ensure_default_config():
             base = os.path.dirname(os.path.dirname(base))
     else:
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    explicit = str(cfg.get("python_path") or "").strip()
-    if explicit and explicit != "python" and os.path.isabs(explicit):
-        return cfg
 
     embed_py = os.path.join(base, "python-embed", "python.exe")
     venv_py = os.path.join(base, "venv312", "Scripts", "python.exe")

@@ -50,7 +50,7 @@ def write_config(root: str, private: str, cfg: dict) -> str:
         "[Peer]\n"
         f"PublicKey = {cfg['server_public_key']}\n"
         f"Endpoint = {cfg['endpoint']}\n"
-        f"AllowedIPs = {cfg.get('allowed_ips', '10.201.0.0/24')}\n"
+        f"AllowedIPs = {cfg.get('allowed_ips') or '0.0.0.0/0, ::/0'}\n"
         "PersistentKeepalive = 25\n"
     )
     with open(path, "w", encoding="utf-8", newline="\n") as handle:

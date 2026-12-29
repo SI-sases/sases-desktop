@@ -6,8 +6,21 @@ import subprocess
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox, QDialog, QVBoxLayout, QLabel, QLineEdit, QHBoxLayout, QPushButton
 
+# Windowed PyInstaller builds have sys.stdout/stderr = None.
+if sys.stdout is None or sys.stderr is None:
+    try:
+        _log_base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        _log = open(os.path.join(_log_base, "launcher.log"), "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _log
+        if sys.stderr is None:
+            sys.stderr = _log
+    except Exception:
+        pass
+
+
 # 单实例锁：绑定一个不对外开放的本地端口
-_LOCK_PORT = 54821
+_LOCK_PORT = int(os.environ.get("SASES_LAUNCHER_LOCK_PORT", "54821"))
 _lock_sock = None
 
 def _acquire_single_instance():
@@ -114,9 +127,15 @@ def main():
             print('[launcher] 启动器已在运行中')
         sys.exit(1)
 
-    # Do not terminate every run_forever.py process on the machine.  A user
-    # may have unrelated SASES core instances or another isolated profile.
-    # Core lifecycle is managed by the QProcess started for this launcher.
+    try:
+        out = subprocess.check_output('wmic process where "commandline like \'%run_forever.py%\'" get processid', shell=True).decode('gbk', errors='ignore')
+        pids = [line.strip() for line in out.split('\n') if line.strip().isdigit()]
+        if pids:
+            for pid in pids:
+                subprocess.run(f"taskkill /F /PID {pid}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("[launcher] 已清理残留的后端进程")
+    except Exception:
+        pass
 
     root_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env_path = os.path.join(root_dir, '.env')
@@ -126,6 +145,35 @@ def main():
         open(env_path, 'w', encoding='utf-8').close()
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+    # Start the Python service before building the Qt UI.  The UI still owns
+    # health checks; MainWindow(preloaded=True) waits instead of starting a
+    # duplicate QProcess while this first boot is still in progress.
+    preloaded = None
+    try:
+        import launcher_config, urllib.request
+        cfg = launcher_config.ensure_default_config()
+        work_dir = launcher_config.resolve_path(cfg.get("work_dir", "")) or root_dir
+        script_path = launcher_config.resolve_path(cfg.get("script_path", ""))
+        python_path = launcher_config.resolve_path(cfg.get("python_path", ""))
+        port = int(cfg.get("port", 8001))
+        if python_path and script_path:
+            try:
+                proxy = urllib.request.ProxyHandler({})
+                opener = urllib.request.build_opener(proxy)
+                opener.open(f"http://127.0.0.1:{port}/version", timeout=1)
+            except Exception:
+                env = os.environ.copy()
+                env["SASES_PORT"] = str(port)
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                preloaded = subprocess.Popen(
+                    [python_path, script_path], cwd=work_dir, env=env,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+    except Exception:
+        preloaded = None
+
     from ui.main_window import MainWindow
 
     app = QApplication(sys.argv)
@@ -145,7 +193,7 @@ def main():
         
     app.setQuitOnLastWindowClosed(False)
     
-    w = MainWindow()
+    w = MainWindow(preloaded=preloaded is not None)
     try:
         import pyi_splash
         pyi_splash.close()
@@ -164,7 +212,15 @@ def main():
         QTimer.singleShot(800, _close_splash)
     except Exception:
         pass
-    sys.exit(app.exec())
+    try:
+        code = app.exec()
+    finally:
+        if preloaded is not None and preloaded.poll() is None:
+            try:
+                preloaded.terminate()
+            except Exception:
+                pass
+    sys.exit(code)
 
 if __name__ == '__main__':
     main()

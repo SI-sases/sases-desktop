@@ -18,8 +18,8 @@ from i18n import detect_language, translate, translate_prefix
 
 CURRENT_LAUNCHER_VERSION = "1.0.0"
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
-from PyQt6.QtGui import QAction, QIcon, QFont
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt, QSize
+from PyQt6.QtGui import QAction, QIcon, QFont, QPalette, QColor
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QPushButton, QPlainTextEdit,
     QVBoxLayout, QHBoxLayout, QMessageBox, QLabel,
@@ -41,7 +41,9 @@ def _decode_child_line(raw):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, preloaded: bool = False):
+        self._preloaded = bool(preloaded)
+        self._preload_checks = 0
         self.cfg = launcher_config.ensure_default_config()
         self.language = detect_language(self.cfg)
         self.enable_cdk = os.environ.get("SASES_ENABLE_CDK", "0").lower() in ("1", "true", "yes")
@@ -77,6 +79,13 @@ class MainWindow(QMainWindow):
         self._init_ui()
         self._setup_tray()
         self._apply_language()
+        # Tail sases.log when reusing an already-running service; its stdout
+        # is not attached to this launcher process.
+        self._backend_log_pos = 0
+        self._backend_log_timer = QTimer(self)
+        self._backend_log_timer.setInterval(1500)
+        self._backend_log_timer.timeout.connect(self._tail_backend_log)
+        self._backend_log_timer.start()
         
         QTimer.singleShot(500, self._check_existing)
 
@@ -109,23 +118,48 @@ class MainWindow(QMainWindow):
 
         self.sidebar = QListWidget()
         self.sidebar.setStyleSheet("""
-            QListWidget { background-color: #2b2b2b; color: #aaaaaa; border: none; outline: none; font-size: 14px; }
+            QListWidget { border: none; outline: none; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; font-size: 14px; }
             QListWidget::item { height: 50px; padding-left: 20px; border-bottom: 1px solid #3c3c3c; }
             QListWidget::item:selected { background-color: #3c3f41; color: #ffffff; border-left: 4px solid #4a90e2; }
             QListWidget::item:hover:!selected { background-color: #333333; }
         """)
+        _pal = self.sidebar.palette()
+        _pal.setColor(QPalette.ColorRole.Base, QColor("#2b2b2b"))
+        _pal.setColor(QPalette.ColorRole.Window, QColor("#2b2b2b"))
+        _pal.setColor(QPalette.ColorRole.Text, QColor("#aaaaaa"))
+        self.sidebar.setPalette(_pal)
+        self.sidebar.setAutoFillBackground(True)
         items = ["📜 运行日志", "🧠 模型管理", "👤 节点账号", "🔑 卡密激活", "⚙️ 设置"]
         self.sidebar.addItems(items)
         self.sidebar.currentRowChanged.connect(self._on_sidebar_changed)
         sidebar_layout.addWidget(self.sidebar)
         
-        logo_bottom = QLabel()
-        logo_bottom.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.btn_node_editor = QPushButton()
+        self.btn_node_editor.setToolTip("节点编辑器")
+        self.btn_node_editor.setFixedHeight(50)
+        self.btn_node_editor.setStyleSheet(
+            "QPushButton { background: #2b2b2b; color: #aaaaaa; border: none; "
+            "border-bottom: 1px solid #3c3c3c; text-align: left; } "
+            "QPushButton:hover { background: #333333; }"
+        )
+        _row = QHBoxLayout(self.btn_node_editor)
+        _row.setContentsMargins(20, 0, 16, 0)
+        _row.setSpacing(8)
+        _lbl = QLabel("节点编辑器")
+        _lbl.setStyleSheet('color: #aaaaaa; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; font-size: 14px; font-weight: 600;')
+        _lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        _row.addSpacing(22)
+        _row.addWidget(_lbl)
+        _row.addStretch(1)
         _bottom_pix = self._logo_pixmap(36)
         if _bottom_pix is not None:
-            logo_bottom.setPixmap(_bottom_pix)
-        logo_bottom.setStyleSheet("padding: 8px 0 0 0;")
-        sidebar_layout.addWidget(logo_bottom)
+            _icon = QLabel()
+            _icon.setPixmap(_bottom_pix)
+            _icon.setFixedSize(36, 36)
+            _icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            _row.addWidget(_icon)
+        self.btn_node_editor.clicked.connect(self._open_node_editor)
+        sidebar_layout.addWidget(self.btn_node_editor)
 
         ver_label = QLabel(f"v{CURRENT_LAUNCHER_VERSION}")
         ver_label.setStyleSheet("color: #666; padding: 15px; font-size: 12px;")
@@ -160,9 +194,15 @@ class MainWindow(QMainWindow):
         self.btn_quick_web.setStyleSheet("background-color: #34c759; color: white; padding: 5px 15px; border-radius: 4px; font-weight: bold;")
         self.btn_quick_web.clicked.connect(self._open_browser_manual)
         self.btn_quick_web.setEnabled(False)
-        
+
+        self.btn_quick_wisdom = QPushButton('打开智维空间')
+        self.btn_quick_wisdom.setStyleSheet("background-color: #5856d6; color: white; padding: 5px 15px; border-radius: 4px; font-weight: bold;")
+        self.btn_quick_wisdom.clicked.connect(self._open_wisdom_manual)
+        self.btn_quick_wisdom.setEnabled(False)
+
         top_layout.addWidget(self.btn_quick_start)
         top_layout.addWidget(self.btn_quick_web)
+        top_layout.addWidget(self.btn_quick_wisdom)
 
         top_layout.addStretch(1)
         
@@ -230,7 +270,8 @@ class MainWindow(QMainWindow):
         cfg_title = QLabel("模型服务配置")
         cfg_title.setStyleSheet("color: #fff; font-size: 18px; font-weight: bold;")
         self.cfg_key_input = QLineEdit()
-        self.cfg_key_input.setPlaceholderText("API Key (本地模型可留空)")
+        self.cfg_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.cfg_key_input.setPlaceholderText("API Key（已保存；留空保持不变）")
         self.cfg_key_input.setStyleSheet("background-color: #2b2b2b; color: white; padding: 10px; border-radius: 4px;")
         self.cfg_url_input = QLineEdit()
         self.cfg_url_input.setPlaceholderText("接口地址 (如 https://api.deepseek.com/v1)")
@@ -239,7 +280,7 @@ class MainWindow(QMainWindow):
         self.cfg_model_input.setPlaceholderText("模型名称 (如 deepseek-chat)")
         self.cfg_model_input.setStyleSheet("background-color: #2b2b2b; color: white; padding: 10px; border-radius: 4px;")
         self.cfg_server_input = QLineEdit()
-        self.cfg_server_input.setPlaceholderText("服务器地址 (如 http://203.0.113.70:8001)")
+        self.cfg_server_input.setPlaceholderText("服务器地址 (如 )")
         self.cfg_server_input.setStyleSheet("background-color: #2b2b2b; color: white; padding: 10px; border-radius: 4px;")
         self.cfg_server_input.setFixedHeight(40)
         self.cfg_node_input = QLineEdit()
@@ -321,6 +362,13 @@ class MainWindow(QMainWindow):
 
         settings_layout.addWidget(sys_title)
         settings_layout.addWidget(self.chk_autostart)
+
+        self.chk_node_editor_cdk = QCheckBox("节点编辑器 CDK（暂未开放）")
+        self.chk_node_editor_cdk.setChecked(False)
+        self.chk_node_editor_cdk.setEnabled(False)
+        self.chk_node_editor_cdk.setStyleSheet("color: #dddddd; padding: 6px 0;")
+        self.chk_node_editor_cdk.setToolTip("未来通过 CDK 开启节点编辑器与积分闭环；当前不开放")
+        settings_layout.addWidget(self.chk_node_editor_cdk)
 
         self.language_button = QPushButton("语言 / Language：中文")
         self.language_button.setStyleSheet("background-color: #3c3f41; color: white; padding: 7px 14px; border-radius: 4px;")
@@ -493,10 +541,24 @@ class MainWindow(QMainWindow):
         url = self.cfg_url_input.text().strip()
         model = self.cfg_model_input.text().strip()
         env_p = os.path.join(self.work_dir, ".env")
+        _env = {}
+        try:
+            if os.path.exists(env_p):
+                for _line in open(env_p, "r", encoding="utf-8", errors="ignore"):
+                    if "=" in _line and not _line.lstrip().startswith("#"):
+                        _k, _v = _line.split("=", 1)
+                        _env[_k.strip()] = _v.rstrip("\n")
+        except Exception:
+            _env = {}
+        if key:
+            _env["DEEPSEEK_API_KEY"] = key
+        if url:
+            _env["DEEPSEEK_BASE_URL"] = url
+        if model:
+            _env["MODEL_NAME"] = model
         with open(env_p, "w", encoding="utf-8") as f:
-            if key: f.write(f"DEEPSEEK_API_KEY={key}\n")
-            if url: f.write(f"DEEPSEEK_BASE_URL={url}\n")
-            if model: f.write(f"MODEL_NAME={model}\n")
+            for _k, _v in _env.items():
+                f.write(f"{_k}={_v}\n")
         try:
             cc_p = os.path.join(self.work_dir, "client_config.json")
             _cc = {}
@@ -740,6 +802,7 @@ class MainWindow(QMainWindow):
             self.btn_toggle.setStyleSheet("QPushButton { background-color: #ff5c5c; color: white; border-radius: 30px; font-size: 24px; } QPushButton:hover { background-color: #d94b4b; }")
             self.btn_quick_start.setVisible(False)
             self.btn_quick_web.setEnabled(True)
+            self.btn_quick_wisdom.setEnabled(True)
         else:
             self.status_label.setText("未运行")
             self.status_label.setStyleSheet("color: #ff5c5c; font-weight: bold; font-size: 14px;")
@@ -747,9 +810,18 @@ class MainWindow(QMainWindow):
             self.btn_toggle.setStyleSheet("QPushButton { background-color: #4a90e2; color: white; border-radius: 30px; font-size: 24px; padding-left: 5px; } QPushButton:hover { background-color: #357abd; }")
             self.btn_quick_start.setVisible(True)
             self.btn_quick_web.setEnabled(False)
+            self.btn_quick_wisdom.setEnabled(False)
 
     def _open_browser_manual(self):
         url = f"http://127.0.0.1:{self._chosen_port}/static/index.html"
+        webbrowser.open(url)
+
+    def _open_wisdom_manual(self):
+        url = f"http://127.0.0.1:{self._chosen_port}/static/index.html#wisdom"
+        webbrowser.open(url)
+
+    def _open_node_editor(self):
+        url = f"http://127.0.0.1:{self._chosen_port}/static/node_editor.html"
         webbrowser.open(url)
 
     def _toggle_service(self):
@@ -767,11 +839,7 @@ class MainWindow(QMainWindow):
                     if len(parts) >= 5:
                         pid = parts[-1]
                         self._log(f"[启动器] 发现残留进程 PID={pid} 占用端口 {port}，正在清理...")
-                        if str(os.environ.get("SASES_ALLOW_KILL_PORT", "")).lower() in ("1", "true", "yes"):
-                            subprocess.run(f"taskkill /F /T /PID {pid}", shell=True, capture_output=True)
-                        else:
-                            self._log(f"[启动器] 端口 {port} 被 PID={pid} 占用；未自动终止。"
-                                      "设置 SASES_ALLOW_KILL_PORT=1 才允许清理。")
+                        subprocess.run(f"taskkill /F /T /PID {pid}", shell=True, capture_output=True)
             time.sleep(1)
         except Exception as e:
             self._log(f"[启动器] 清理端口异常: {e}")
@@ -837,23 +905,41 @@ class MainWindow(QMainWindow):
                 self._log("[启动器] 检测到服务已在后台运行")
                 self._set_running_ui(True)
                 self._load_version_info()
-        except Exception: pass
+                self._open_browser()
+        except Exception:
+            # A preloaded process may still be booting.  Wait briefly instead
+            # of starting a duplicate QProcess; after the budget expires fall
+            # back to the normal start path.
+            if self._preloaded and self._preload_checks < 8:
+                self._preload_checks += 1
+                self._log("[启动器] 等待预加载服务启动...")
+                QTimer.singleShot(4000, self._check_existing)
+                return
+            # No running service: start automatically; the UI button is only a
+            # fallback for a later manual restart.
+            try:
+                self.status_label.setText("正在启动...")
+                self.status_label.setStyleSheet("color: #f5a623; font-weight: bold; font-size: 14px;")
+                self.btn_quick_start.setVisible(False)
+                self._log("[启动器] 未检测到服务，自动启动")
+                QTimer.singleShot(300, self.start)
+            except Exception:
+                pass
 
     def _ensure_autostart(self):
-        """First run: register HKCU Run entry; no admin and no UAC."""
-        import os as _os
+        """Do not auto-start SASES. Remove the legacy SASES Run value."""
         try:
             import winreg
-            bat = _os.path.join(self.work_dir, "SASES-start.bat")
-            if not _os.path.isfile(bat):
-                return
             key = winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Run",
                 0,
                 winreg.KEY_SET_VALUE,
             )
-            winreg.SetValueEx(key, "SASES", 0, winreg.REG_SZ, '"' + bat + '"')
+            try:
+                winreg.DeleteValue(key, "SASES")
+            except FileNotFoundError:
+                pass
             winreg.CloseKey(key)
         except Exception:
             pass
@@ -889,16 +975,49 @@ class MainWindow(QMainWindow):
         import threading
         threading.Thread(target=self._bg_download_update, daemon=True).start()
 
+    def _remote_enabled(self):
+        try:
+            import json
+            path = os.path.join(self.work_dir, "client_config.json")
+            with open(path, encoding="utf-8-sig") as handle:
+                return bool(json.load(handle).get("remote_enabled"))
+        except Exception:
+            return False
+
+    def _ensure_node_identity(self):
+        path = os.path.join(self.work_dir, "node_identity.json")
+        if os.path.isfile(path):
+            return True
+        try:
+            from launcher.node_identity_store import load_or_create
+            from core.master_config import master_url
+            identity = load_or_create(self.work_dir)
+            identity["node_id"] = identity.get("node_id") or "B"
+            identity["profile"] = identity.get("profile") or "remote-ops"
+            with open(path, "w", encoding="utf-8") as handle:
+                import json as _json
+                _json.dump(identity, handle, ensure_ascii=False, indent=2)
+            if master_url():
+                try:
+                    from launcher.node_identity_store import refresh_manifest
+                    refresh_manifest(self.work_dir, master_url())
+                except Exception:
+                    pass
+            return os.path.isfile(path)
+        except Exception as exc:
+            self._log("[启动器] node_identity 生成失败: " + str(exc))
+            return False
+
     def _start_ops_agent(self):
-        if not self.enable_cdk:
-            self._log("[启动器] CDK 已关闭，跳过 Remote Ops")
+        if not self.enable_cdk and not self._remote_enabled():
+            self._log("[启动器] Remote Ops 未启用，跳过")
             return
         script = os.path.join(self.work_dir, "scripts", "client_ops_agent.py")
         if not os.path.isfile(script):
             self._log("[启动器] Remote Ops 未启动：缺少 client_ops_agent.py")
             return
-        if not os.path.isfile(os.path.join(self.work_dir, "node_identity.json")):
-            self._log("[启动器] Remote Ops 未启动：请先激活 CDK（缺少 node_identity.json）")
+        if not self._ensure_node_identity():
+            self._log("[启动器] Remote Ops 未启动：node_identity.json 不可用")
             return
         candidates = [
             os.path.join(self.work_dir, "python-embed", "python.exe"),
@@ -906,9 +1025,19 @@ class MainWindow(QMainWindow):
         ]
         python = next((path for path in candidates if os.path.isfile(path)), "python")
         try:
+            env = os.environ.copy()
+            try:
+                from core.master_config import master_url
+                _master = master_url()
+                if _master:
+                    env["SASES_BASE_URL"] = _master
+                    env["SASES_MASTER_URL"] = _master
+            except Exception:
+                pass
             subprocess.Popen(
                 [python, script],
                 cwd=self.work_dir,
+                env=env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception:
@@ -929,7 +1058,7 @@ class MainWindow(QMainWindow):
         python = next((path for path in candidates if os.path.isfile(path)), "python")
         try:
             env = os.environ.copy()
-            env.setdefault("SASES_LINK_BASE", "http://10.200.0.1:8001")
+            env.setdefault("SASES_LINK_BASE", self.cfg_server_input.text().strip() or "http://127.0.0.1:8001")
             subprocess.Popen(
                 [python, script],
                 cwd=self.work_dir,
@@ -955,8 +1084,73 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QTimer.singleShot(0, lambda: self._log(f"[启动器] 更新检查跳过或失败: {e}"))
 
+    def _wait_for_existing_service(self, attempts=0):
+        if self._sases_service_ready(self._chosen_port):
+            self._set_running_ui(True)
+            self._load_version_info()
+            self._open_browser()
+            return
+        if attempts >= 60:
+            self._log("[启动器] 等待现有服务超时，请手动检查 :" + str(self._chosen_port))
+            self._set_running_ui(False)
+            return
+        QTimer.singleShot(1000, lambda: self._wait_for_existing_service(attempts + 1))
+
+    def _sases_service_ready(self, port):
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/health", timeout=1.5) as resp:
+                if resp.status != 200:
+                    return False
+                data = json.loads(resp.read().decode("utf-8") or "{}")
+                return bool(data.get("ok"))
+        except Exception:
+            return False
+
+    def _port_in_use(self, port):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(0.5)
+                return s.connect_ex(("127.0.0.1", int(port))) == 0
+        except Exception:
+            return False
+
+    def _run_forever_lock_held(self):
+        """Detect an already booting/running backend by its recorded PID."""
+        runtime_path = os.path.join(self.work_dir, "runtime_port.json")
+        try:
+            with open(runtime_path, encoding="utf-8") as handle:
+                info = json.load(handle)
+            pid = int(info.get("pid") or 0)
+            if pid <= 0 or pid == os.getpid():
+                return False
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if handle:
+                kernel32.CloseHandle(handle)
+                return True
+            return False
+        except Exception:
+            return False
+
     def _real_start_service(self):
-        self._kill_port_process(self._chosen_port)
+        if self._sases_service_ready(self._chosen_port):
+            self._log(f"[启动器] 检测到已有 SASES 服务 :{self._chosen_port}，跳过重复启动")
+            self._set_running_ui(True)
+            self._open_browser()
+            return
+        if self._port_in_use(self._chosen_port):
+            self._log(f"[启动器] 端口 {self._chosen_port} 已被占用，等待现有服务就绪")
+            self._set_running_ui(True)
+            self._wait_for_existing_service()
+            return
+        if self._run_forever_lock_held():
+            self._log("[launcher] backend lock held; waiting for existing service")
+            self._set_running_ui(True)
+            self._wait_for_existing_service()
+            return
         self._log("[启动器] 启动中，请稍后...")
         self._log(f"[启动器] 正在启动 SASES 服务 :{self._chosen_port}")
         self._startup_logged = True
@@ -968,6 +1162,17 @@ class MainWindow(QMainWindow):
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("SASES_PORT", str(self._chosen_port))
+        try:
+            from core.master_config import master_url, hive_peers
+            _master = master_url()
+            if _master:
+                env.insert("SASES_MASTER_URL", _master)
+                env.insert("HIVE_MASTER", _master)
+            _peers = ",".join(hive_peers())
+            if _peers:
+                env.insert("SASES_HIVE_PEERS", _peers)
+        except Exception:
+            pass
 
         self.proc = QProcess(self)
         self.proc.setProcessEnvironment(env)
@@ -976,6 +1181,11 @@ class MainWindow(QMainWindow):
         self.proc.finished.connect(self._on_finished)
         self.proc.setWorkingDirectory(self.work_dir)
 
+        try:
+            self._log(f"[启动器] python={self.python_path} script={self.script_path} cwd={self.work_dir}")
+            self.proc.errorOccurred.connect(lambda e: self._log(f"[启动器] QProcess error={e} {self.proc.errorString()}"))
+        except Exception:
+            pass
         self.proc.start(self.python_path, [self.script_path])
         QTimer.singleShot(5000, self._load_version_info)
         self._ready_timer = QTimer(self)
@@ -1003,6 +1213,7 @@ class MainWindow(QMainWindow):
 
     def stop(self):
         self._log("[启动器] 正在停止 SASES 服务...")
+        self._stopping = True
         if self.proc:
             pid = self.proc.processId()
             if pid:
@@ -1011,6 +1222,7 @@ class MainWindow(QMainWindow):
             self.proc.terminate()
             if not self.proc.waitForFinished(1000): self.proc.kill()
         self._on_finished()
+        self._stopping = False
 
     def _on_finished(self):
         if self._ready_timer is not None:
@@ -1019,20 +1231,38 @@ class MainWindow(QMainWindow):
         self._startup_logged = False
         self._start_success_logged = False
         self.proc = None
+        # run_forever may exit after spawning the real service.  Do not show
+        # "stopped" or force a second click when :8001 is still healthy.
+        if not getattr(self, "_stopping", False) and self._sases_service_ready(self._chosen_port):
+            self._set_running_ui(True)
+            self._load_version_info()
+            self._open_browser()
+            self._log("[启动器] 启动进程退出，但 SASES 服务仍在运行")
+            return
+        if not getattr(self, "_stopping", False) and self._port_in_use(self._chosen_port):
+            self._set_running_ui(True)
+            self._log("[启动器] 启动进程退出，端口已占用，等待服务就绪")
+            self._wait_for_existing_service()
+            return
+        if not getattr(self, "_stopping", False) and self._run_forever_lock_held():
+            self._set_running_ui(True)
+            self._log("[launcher] backend lock held after process exit; waiting for service")
+            self._wait_for_existing_service()
+            return
         self._set_running_ui(False)
         self._log("[启动器] 服务已停止")
 
     @staticmethod
     def _hide_noise(line):
+        # Keep errors visible; hide only successful request noise and boot
+        # diagnostics. Full raw output remains in launcher.log.
+        if any(x in line for x in ("401", "403", "404", "500", "502", "503", "Traceback", "ERROR", "错误", "失败")):
+            return False
         noise = (
-            "[API] GET /messages/conversations",
-            "[API] GET /group/list",
-            "[API] GET /tools/capsules",
-            "[outbox] idle",
-            "[cleanup]",
-            "[ws] user ",
-            "INFO:     127.0.0.1",
-            "INFO:     connection open",
+            "[wrapper]", "[timing]", "[seed]",
+            "[LocalEmbedding]", "[DashScope]",
+            "[outbox] idle", "[cleanup]", "[ws] user ",
+            "INFO:     127.0.0.1", "INFO:     connection open",
         )
         return any(item in line for item in noise)
 
@@ -1042,6 +1272,14 @@ class MainWindow(QMainWindow):
         text = _decode_child_line(raw)
         for line in text.splitlines():
             if any(w in line for w in ["fatal: not a git repository", "PyTorch was not found", "[hive-register] no peers"]): continue
+            # Readiness must be handled before the log filter: the readiness
+            # line may itself be hidden, but it still has to open the browser.
+            _ready = ("Application startup complete" in line or
+                      "[bootstrap] ready" in line or "服务已就绪" in line)
+            if _ready and not self._browser_opened:
+                self._set_running_ui(True)
+                self._load_version_info()
+                self._open_browser()
             if self._hide_noise(line): continue
             self._log(line)
             if (not self._start_success_logged) and ("扫描完成" in line or "除虫机制" in line or "Application startup complete" in line):
@@ -1058,11 +1296,26 @@ class MainWindow(QMainWindow):
                 self._ready_timer.stop()
             return
         try:
+            # Wait for the real health endpoint, not just /version: opening the
+            # browser during bootstrap makes the first page load feel frozen.
             with urllib.request.urlopen(
-                    f"http://127.0.0.1:{self._chosen_port}/version", timeout=1) as resp:
+                    f"http://127.0.0.1:{self._chosen_port}/health", timeout=1.5) as resp:
                 if resp.status == 200:
-                    self._open_browser()
+                    if self._ready_timer is not None:
+                        self._ready_timer.stop()
+                    QTimer.singleShot(800, self._open_browser)
         except Exception:
+            try:
+                import time as _time
+                if not hasattr(self, "_wait_started_at"):
+                    self._wait_started_at = _time.time()
+                elapsed = int(_time.time() - self._wait_started_at)
+                if elapsed > 0 and elapsed % 5 == 0 and elapsed != getattr(self, "_last_wait_log", -1):
+                    self._last_wait_log = elapsed
+                    self._log(f"[启动器] 等待服务就绪 {elapsed}s ...")
+                    self.status_label.setText(f"正在启动... {elapsed}s")
+            except Exception:
+                pass
             return
 
     def _open_browser(self):
@@ -1072,7 +1325,44 @@ class MainWindow(QMainWindow):
             self._log(f"[启动器] 打开浏览器 {url}")
             webbrowser.open(url)
 
+    def _tail_backend_log(self):
+        if getattr(self, "proc", None) is not None:
+            return
+        try:
+            import os as _os
+            path = _os.path.join(self.work_dir, "sases.log")
+            if not _os.path.exists(path):
+                return
+            size = _os.path.getsize(path)
+            if self._backend_log_pos <= 0 or size < self._backend_log_pos:
+                start = max(0, size - 65536)
+            else:
+                start = self._backend_log_pos
+            if start >= size:
+                return
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                raw = handle.read()
+            self._backend_log_pos = size
+            text = raw.decode("utf-8", errors="replace")
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                if any(w in line for w in ("fatal: not a git repository", "PyTorch was not found", "[hive-register] no peers")):
+                    continue
+                if self._hide_noise(line):
+                    continue
+                self._log(line)
+        except Exception:
+            pass
+
     def _log(self, text):
+        try:
+            import os as _os
+            with open(_os.path.join(self.work_dir, "launcher.log"), "a", encoding="utf-8") as _f:
+                _f.write(str(text) + "\n")
+        except Exception:
+            pass
         self.log.appendPlainText(text)
         sb = self.log.verticalScrollBar()
         sb.setValue(sb.maximum())
